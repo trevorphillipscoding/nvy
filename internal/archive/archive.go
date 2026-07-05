@@ -101,7 +101,7 @@ func ExtractTarGz(src, dest string, stripComponents int) error {
 				return fmt.Errorf("symlink %q → %q escapes destination — aborting", hdr.Name, hdr.Linkname)
 			}
 			// Ensure parent directory exists (some tarballs order symlinks before dirs).
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(target), 0750); err != nil {
 				return fmt.Errorf("creating parent directory for symlink %s: %w", target, err)
 			}
 			// Remove any existing file/link at target before creating the new link.
@@ -111,10 +111,21 @@ func ExtractTarGz(src, dest string, stripComponents int) error {
 			}
 
 		case tar.TypeLink:
-			// Hard links: resolve the link target within dest.
-			linkSrc := filepath.Join(dest, filepath.FromSlash(
-				stripLeadingComponents(hdr.Linkname, stripComponents),
-			))
+			// Hard links reference another entry by its (stripped) archive path.
+			// Apply the same escape check as symlinks: a crafted linkname could
+			// otherwise point os.Link at a file outside dest.
+			rel := stripLeadingComponents(hdr.Linkname, stripComponents)
+			if rel == "" {
+				return fmt.Errorf("hard link %q → %q has an out-of-tree target — aborting", hdr.Name, hdr.Linkname)
+			}
+			linkSrc := filepath.Join(dest, filepath.FromSlash(rel))
+			linkSrcAbs, err := filepath.Abs(linkSrc)
+			if err != nil {
+				return fmt.Errorf("resolving hard link %q: %w", hdr.Name, err)
+			}
+			if !strings.HasPrefix(linkSrcAbs, destAbs+string(os.PathSeparator)) {
+				return fmt.Errorf("hard link %q → %q escapes destination — aborting", hdr.Name, hdr.Linkname)
+			}
 			_ = os.Remove(target)
 			if err := os.Link(linkSrc, target); err != nil {
 				return fmt.Errorf("creating hard link %s: %w", target, err)
@@ -130,7 +141,7 @@ func ExtractTarGz(src, dest string, stripComponents int) error {
 // extractFile writes an individual regular file from the tar stream.
 func extractFile(r io.Reader, dest string, mode os.FileMode) error {
 	// Ensure the parent directory exists (some tarballs omit directory entries).
-	if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0750); err != nil {
 		return fmt.Errorf("creating parent directory: %w", err)
 	}
 

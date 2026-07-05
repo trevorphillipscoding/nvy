@@ -3,8 +3,10 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -74,6 +76,12 @@ func runInstall(_ *cobra.Command, args []string) error {
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	// A defer alone doesn't run if the user hits Ctrl-C mid-download, which would
+	// leave the (potentially large) staging dir behind. Trap the interrupt, clean
+	// up, and re-raise the default behaviour so the exit status is still correct.
+	stopSignals := trapInterrupt(func() { _ = os.RemoveAll(tmpDir) })
+	defer stopSignals()
+
 	archivePath := filepath.Join(tmpDir, "archive.tar.gz")
 
 	// ── Step 1: Download ────────────────────────────────────────────────────
@@ -84,20 +92,32 @@ func runInstall(_ *cobra.Command, args []string) error {
 	}
 
 	// ── Step 2: Verify checksum ─────────────────────────────────────────────
-	sha256, err := fetch.ResolveChecksum(spec.SHA256, spec.ChecksumURL, spec.ChecksumFilename)
-	if err != nil {
-		return fmt.Errorf("fetching checksum: %w", err)
+	if spec.SkipChecksum {
+		// The plugin opts out only when upstream publishes no checksum at all;
+		// integrity then rests on fetch's strict HTTPS/TLS enforcement.
+		fmt.Printf("no upstream checksum published — integrity verified via HTTPS/TLS only\n")
+	} else {
+		sha256, err := fetch.ResolveChecksum(spec.SHA256, spec.ChecksumURL, spec.ChecksumFilename)
+		if err != nil {
+			return fmt.Errorf("fetching checksum: %w", err)
+		}
+		fmt.Printf("verifying checksum\n")
+		if err := fetch.VerifySHA256(archivePath, sha256); err != nil {
+			return err
+		}
+		fmt.Printf("  checksum OK\n")
 	}
-	fmt.Printf("verifying checksum\n")
-	if err := fetch.VerifySHA256(archivePath, sha256); err != nil {
-		return err
-	}
-	fmt.Printf("  checksum OK\n")
 
 	// ── Step 3: Extract ─────────────────────────────────────────────────────
 	fmt.Printf("extracting\n")
 	extractDir := filepath.Join(tmpDir, "extracted")
-	if err := archive.ExtractTarGz(archivePath, extractDir, spec.StripComponents); err != nil {
+	// Some runtimes ship a bare binary with no bin/ directory; ExtractSubdir
+	// redirects the payload under <install>/<subdir> so shims can find it.
+	extractInto := extractDir
+	if spec.ExtractSubdir != "" {
+		extractInto = filepath.Join(extractDir, spec.ExtractSubdir)
+	}
+	if err := archive.ExtractTarGz(archivePath, extractInto, spec.StripComponents); err != nil {
 		return fmt.Errorf("extraction failed: %w", err)
 	}
 
@@ -109,4 +129,29 @@ func runInstall(_ *cobra.Command, args []string) error {
 	fmt.Printf("installed %s %s\n", tool, ver)
 	fmt.Printf("  run: nvy global %s %s\n", tool, ver)
 	return nil
+}
+
+// trapInterrupt runs cleanup once if the process receives SIGINT or SIGTERM, then
+// exits with the conventional 128+signal status. It returns a stop function that
+// unregisters the handler; call it (via defer) so a normal return doesn't leave a
+// goroutine or signal registration dangling.
+func trapInterrupt(cleanup func()) (stop func()) {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		sig, ok := <-ch
+		if !ok {
+			return // channel closed by stop() — normal completion
+		}
+		cleanup()
+		fmt.Fprintf(os.Stderr, "\ninterrupted (%s) — cleaned up staging files\n", sig)
+		if s, ok := sig.(syscall.Signal); ok {
+			os.Exit(128 + int(s))
+		}
+		os.Exit(1)
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(ch)
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/trevorphillipscoding/nvy/internal/env"
 )
@@ -138,5 +139,42 @@ func TestAtomicInstall_Replace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dst, "old")); err == nil {
 		t.Error("old file should not exist after replace")
+	}
+}
+
+func TestSweepStale(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("NVY_DIR", base)
+
+	// Orphaned ".old.*" backup — always safe to remove.
+	backup := filepath.Join(base, "runtimes", "go", "1.22.1.old.deadbeef")
+	// A real installed version — must be preserved.
+	keep := filepath.Join(base, "runtimes", "go", "1.22.1")
+	// A stale staging dir (backdated) and a fresh one.
+	staleTmp := filepath.Join(base, "tmp", "stale")
+	freshTmp := filepath.Join(base, "tmp", "fresh")
+	for _, d := range []string{backup, keep, staleTmp, freshTmp} {
+		if err := os.MkdirAll(d, 0750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(staleTmp, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	env.SweepStale()
+
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Error("orphaned .old.* backup should have been removed")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Error("installed version should be preserved")
+	}
+	if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
+		t.Error("stale tmp dir should have been removed")
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Error("fresh tmp dir should be preserved")
 	}
 }
