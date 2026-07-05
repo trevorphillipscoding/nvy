@@ -11,4 +11,5 @@ coverage.out
 # but the nvy repo itself uses go.mod / toolchain for its own Go version.
 .go-version
 .node-version
+.php-version
 .python-version
