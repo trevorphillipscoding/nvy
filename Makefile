@@ -15,7 +15,7 @@ LDFLAGS            := -s -w -X github.com/trevorphillipscoding/nvy/cmd.Version=$
 COVERAGE_THRESHOLD := 65
 COVER_PKGS         := ./internal/...,./plugins/...
 
-.PHONY: all build install test test-local test-local-full lint cover cover-check tidy clean deps help
+.PHONY: all build install test lint cover cover-check tidy clean deps release help
 
 all: build
 
@@ -30,14 +30,6 @@ install:
 ## test: run all tests
 test:
 	go test ./...
-
-## test-local: build and drive the whole CLI end-to-end in a throwaway sandbox
-test-local:
-	./scripts/local-test.sh
-
-## test-local-full: like test-local, plus a real network install of Go
-test-local-full:
-	./scripts/local-test.sh --full
 
 ## lint: run golangci-lint (install: https://github.com/golangci/golangci-lint)
 lint:
@@ -73,6 +65,21 @@ clean:
 ## deps: download dependencies
 deps:
 	go mod download
+
+## release: tag and push a new release (usage: make release VERSION=v1.2.3)
+release:
+	@case "$(origin VERSION)" in "command line"|environment) ;; *) echo "ERROR: VERSION is required, e.g. make release VERSION=v1.2.3"; exit 1;; esac
+	@TAG="$(VERSION)"; case "$$TAG" in v*) ;; *) TAG="v$$TAG";; esac; \
+	echo "$$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' \
+	  || { echo "ERROR: '$$TAG' is not a valid semver tag (expected vMAJOR.MINOR.PATCH)"; exit 1; }; \
+	[ -z "$$(git status --porcelain)" ] \
+	  || { echo "ERROR: working tree is dirty; commit or stash changes first"; exit 1; }; \
+	git rev-parse -q --verify "refs/tags/$$TAG" >/dev/null \
+	  && { echo "ERROR: tag $$TAG already exists"; exit 1; }; \
+	echo "Running tests..."; go test ./... || exit 1; \
+	echo "Tagging $$TAG..."; git tag -a "$$TAG" -m "Release $$TAG"; \
+	echo "Pushing $$TAG..."; git push origin "$$TAG"; \
+	echo "Done. GitHub Actions will run GoReleaser for $$TAG."
 
 ## help: print this help
 help:
