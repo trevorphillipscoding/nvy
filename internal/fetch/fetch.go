@@ -41,57 +41,112 @@ var httpClient = &http.Client{
 	},
 }
 
+// maxAttempts is the total number of tries (initial + retries) for a transient
+// network failure. Downloads happen over arbitrary, sometimes flaky networks, so
+// a couple of automatic retries meaningfully improves "works in any instance".
+const maxAttempts = 3
+
 // Download fetches url and writes the response body to destPath.
 // It streams the download and displays a simple progress indicator.
-// Only HTTPS URLs are accepted.
+// Only HTTPS URLs are accepted. Transient failures (connection resets, 5xx, 429)
+// are retried with exponential backoff; 4xx and other permanent errors fail fast.
 func Download(url, destPath string) error {
 	if !strings.HasPrefix(url, "https://") {
 		return fmt.Errorf("refusing to download from non-HTTPS URL: %s", url)
 	}
+	return withRetry("download", func() (bool, error) {
+		return downloadOnce(url, destPath)
+	})
+}
 
+// downloadOnce performs a single download attempt. The bool reports whether a
+// failure is worth retrying (network/mid-stream errors and 5xx/429 responses).
+func downloadOnce(url, destPath string) (retriable bool, err error) {
 	resp, err := httpClient.Get(url)
 	if err != nil {
-		return fmt.Errorf("GET %s: %w", url, err)
+		return true, fmt.Errorf("GET %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("GET %s: unexpected status %s", url, resp.Status)
+		return retriableStatus(resp.StatusCode), fmt.Errorf("GET %s: unexpected status %s", url, resp.Status)
 	}
 
 	f, err := os.Create(destPath)
 	if err != nil {
-		return fmt.Errorf("creating %s: %w", destPath, err)
+		return false, fmt.Errorf("creating %s: %w", destPath, err)
 	}
 	defer func() { _ = f.Close() }()
 
 	pw := &progressWriter{total: resp.ContentLength}
 	if _, err := io.Copy(f, io.TeeReader(resp.Body, pw)); err != nil {
-		return fmt.Errorf("downloading %s: %w", url, err)
+		return true, fmt.Errorf("downloading %s: %w", url, err)
 	}
 	pw.finish()
-	return nil
+	return false, nil
 }
 
 // Bytes performs a GET request and returns the response body as bytes.
-// Only HTTPS URLs are accepted.
+// Only HTTPS URLs are accepted. Transient failures are retried like Download.
 func Bytes(url string) ([]byte, error) {
 	if !strings.HasPrefix(url, "https://") {
 		return nil, fmt.Errorf("refusing non-HTTPS URL: %s", url)
 	}
+	var out []byte
+	err := withRetry("fetch", func() (bool, error) {
+		data, retriable, err := bytesOnce(url)
+		if err != nil {
+			return retriable, err
+		}
+		out = data
+		return false, nil
+	})
+	return out, err
+}
 
+func bytesOnce(url string) (data []byte, retriable bool, err error) {
 	resp, err := httpClient.Get(url)
 	if err != nil {
-		return nil, fmt.Errorf("GET %s: %w", url, err)
+		return nil, true, fmt.Errorf("GET %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: unexpected status %s", url, resp.Status)
+		return nil, retriableStatus(resp.StatusCode), fmt.Errorf("GET %s: unexpected status %s", url, resp.Status)
 	}
 
 	// Limit to 1 MB to protect against unexpectedly large checksum files.
-	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, true, err
+	}
+	return b, false, nil
+}
+
+// retriableStatus reports whether an HTTP status code warrants a retry.
+// Server-side (5xx) and rate-limit (429) responses are transient; 4xx are not.
+func retriableStatus(code int) bool {
+	return code == http.StatusTooManyRequests || (code >= 500 && code <= 599)
+}
+
+// withRetry runs attempt up to maxAttempts times with exponential backoff.
+// attempt returns (retriable, err); it stops early on success or a permanent error.
+func withRetry(label string, attempt func() (retriable bool, err error)) error {
+	var lastErr error
+	for i := 1; i <= maxAttempts; i++ {
+		retriable, err := attempt()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !retriable || i == maxAttempts {
+			break
+		}
+		backoff := time.Duration(1<<(i-1)) * time.Second
+		fmt.Fprintf(os.Stderr, "  %s attempt %d/%d failed (%v); retrying in %s\n", label, i, maxAttempts, err, backoff)
+		time.Sleep(backoff)
+	}
+	return lastErr
 }
 
 // VerifySHA256 computes the SHA-256 of the file at path and compares it to expected.
@@ -120,6 +175,19 @@ func VerifySHA256(path, expected string) error {
 	return nil
 }
 
+// stdoutIsTTY reports whether stdout is an interactive terminal. When it isn't
+// (CI logs, pipes, files), the carriage-return progress animation turns into
+// thousands of junk lines, so we suppress the live updates and print one summary.
+var stdoutIsTTY = isTerminal(os.Stdout)
+
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
 // progressWriter tracks bytes written and prints a compact progress line to stdout.
 type progressWriter struct {
 	total   int64 // -1 if unknown (no Content-Length header)
@@ -129,6 +197,11 @@ type progressWriter struct {
 func (pw *progressWriter) Write(p []byte) (int, error) {
 	n := len(p)
 	pw.written += int64(n)
+
+	// Only animate on a real terminal; a pipe/file gets a single summary at finish.
+	if !stdoutIsTTY {
+		return n, nil
+	}
 
 	mb := float64(pw.written) / (1024 * 1024)
 	if pw.total > 0 {
@@ -141,6 +214,11 @@ func (pw *progressWriter) Write(p []byte) (int, error) {
 }
 
 func (pw *progressWriter) finish() {
+	if !stdoutIsTTY {
+		// Non-interactive: emit one clean summary line instead of live updates.
+		fmt.Printf("  downloaded %.1f MB\n", float64(pw.written)/(1024*1024))
+		return
+	}
 	// Move to a new line after the progress output.
 	fmt.Println()
 }

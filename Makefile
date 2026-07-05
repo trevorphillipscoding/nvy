@@ -15,7 +15,7 @@ LDFLAGS            := -s -w -X github.com/trevorphillipscoding/nvy/cmd.Version=$
 COVERAGE_THRESHOLD := 65
 COVER_PKGS         := ./internal/...,./plugins/...
 
-.PHONY: all build install test lint cover cover-check tidy clean deps help
+.PHONY: all build install test test-local test-local-full lint cover cover-check tidy clean deps help
 
 all: build
 
@@ -30,6 +30,14 @@ install:
 ## test: run all tests
 test:
 	go test ./...
+
+## test-local: build and drive the whole CLI end-to-end in a throwaway sandbox
+test-local:
+	./scripts/local-test.sh
+
+## test-local-full: like test-local, plus a real network install of Go
+test-local-full:
+	./scripts/local-test.sh --full
 
 ## lint: run golangci-lint (install: https://github.com/golangci/golangci-lint)
 lint:

@@ -62,11 +62,11 @@ func runGlobal(_ *cobra.Command, args []string) error {
 	}
 
 	nvyBinDir := env.ShimsDir()
-	if err := os.MkdirAll(nvyBinDir, 0755); err != nil {
+	if err := os.MkdirAll(nvyBinDir, 0750); err != nil {
 		return fmt.Errorf("creating %s: %w", nvyBinDir, err)
 	}
 
-	created, err := createShims(runtimeBinDir, nvyBinDir, nvyExe, tool)
+	created, conflicts, err := createShims(runtimeBinDir, nvyBinDir, nvyExe, tool)
 	if err != nil {
 		return fmt.Errorf("creating shims: %w", err)
 	}
@@ -78,6 +78,16 @@ func runGlobal(_ *cobra.Command, args []string) error {
 	fmt.Printf("now using %s %s\n", tool, ver)
 	if len(created) > 0 {
 		fmt.Printf("  binaries: %s\n", strings.Join(created, ", "))
+	}
+
+	// A binary name provided by more than one runtime can only resolve to one
+	// tool. Report the takeover so the shadowing isn't silent — otherwise the
+	// user's previously-working command would quietly start running a different
+	// runtime's binary.
+	for _, c := range conflicts {
+		fmt.Fprintf(os.Stderr,
+			"  warning: %q now resolves to %s (was: %s) — both runtimes provide it\n",
+			c.Binary, tool, c.PreviousOwner)
 	}
 
 	// Warn when ~/.nvy/bin is not yet in PATH — common first-time gotcha.
@@ -92,13 +102,11 @@ func runGlobal(_ *cobra.Command, args []string) error {
 // Each symlink points to nvyExe (the nvy binary), not directly to the runtime binary.
 // This is the shim mechanism: when invoked as "go", nvy detects the name and
 // resolves the correct version at runtime.
-func createShims(runtimeBinDir, nvyBinDir, nvyExe, tool string) ([]string, error) {
+func createShims(runtimeBinDir, nvyBinDir, nvyExe, tool string) (created []string, conflicts []state.ShimConflict, err error) {
 	entries, err := os.ReadDir(runtimeBinDir)
 	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", runtimeBinDir, err)
+		return nil, nil, fmt.Errorf("reading %s: %w", runtimeBinDir, err)
 	}
-
-	var created []string
 
 	for _, e := range entries {
 		if e.IsDir() {
@@ -116,16 +124,17 @@ func createShims(runtimeBinDir, nvyBinDir, nvyExe, tool string) ([]string, error
 		dst := filepath.Join(nvyBinDir, e.Name())
 		_ = os.Remove(dst) // replace any existing symlink or file
 		if err := os.Symlink(nvyExe, dst); err != nil {
-			return nil, fmt.Errorf("creating shim for %s: %w", e.Name(), err)
+			return nil, nil, fmt.Errorf("creating shim for %s: %w", e.Name(), err)
 		}
 		created = append(created, e.Name())
 	}
 
 	// Record binary → tool ownership so the shim knows which version file to check.
-	if err := state.RegisterShims(tool, created); err != nil {
-		return nil, fmt.Errorf("registering shim owners: %w", err)
+	conflicts, err = state.RegisterShims(tool, created)
+	if err != nil {
+		return nil, nil, fmt.Errorf("registering shim owners: %w", err)
 	}
-	return created, nil
+	return created, conflicts, nil
 }
 
 // nvyBinInPath reports whether dir appears in the current PATH.

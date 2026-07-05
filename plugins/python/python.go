@@ -7,7 +7,6 @@ package python
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -134,7 +133,7 @@ func listAvailableVersions(triple string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("python plugin: fetching releases: %w", err)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := plugins.ReadAPIBody(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
 		return nil, fmt.Errorf("python plugin: reading releases response: %w", err)
@@ -187,7 +186,7 @@ func findReleaseTag(pyVersion, triple string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("python plugin: fetching release feed: %w", err)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := plugins.ReadAPIBody(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
 		return "", fmt.Errorf("python plugin: reading release feed: %w", err)

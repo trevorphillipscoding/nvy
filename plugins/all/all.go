@@ -10,5 +10,6 @@ package all
 import (
 	_ "github.com/trevorphillipscoding/nvy/plugins/golang" // register Go plugin
 	_ "github.com/trevorphillipscoding/nvy/plugins/node"   // register Node.js plugin
+	_ "github.com/trevorphillipscoding/nvy/plugins/php"    // register PHP plugin
 	_ "github.com/trevorphillipscoding/nvy/plugins/python" // register Python plugin
 )

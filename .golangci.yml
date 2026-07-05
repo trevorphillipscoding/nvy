@@ -1,5 +1,45 @@
 version: "2"
 
+linters:
+  enable:
+    # Correctness / safety (superset of golangci-lint's defaults, made explicit).
+    - errcheck # unchecked errors
+    - govet # suspicious constructs
+    - ineffassign # unused assignments
+    - staticcheck # broad static analysis
+    - unused # unused code
+    - gosec # security issues (path traversal, weak crypto, etc.)
+    - bodyclose # HTTP response bodies must be closed
+    - misspell # spelling in comments/strings
+    - unconvert # redundant type conversions
+  settings:
+    gosec:
+      excludes:
+        # G115: integer overflow on conversions — noisy on deliberate, bounded
+        # conversions (e.g. signal numbers, size math). Re-enable if needed.
+        - G115
+        # The rules below fire on operations that ARE nvy's core job. Excluding
+        # them keeps gosec useful for real findings (weak crypto, hardcoded creds,
+        # SQL/command injection) instead of drowning in unavoidable noise.
+        #
+        # G304 (file inclusion via variable): nvy opens/creates files at computed
+        #   paths everywhere — the downloaded archive, extracted entries (guarded
+        #   by the Zip-Slip check in internal/archive), the file it hashes.
+        # G305 (archive path traversal): internal/archive implements its own
+        #   containment check against the destination root that gosec can't see.
+        # G204 (subprocess with variable): the shim's whole purpose is exec'ing the
+        #   resolved runtime binary from nvy's own install tree.
+        - G304
+        - G305
+        - G204
+  exclusions:
+    rules:
+      # Test fixtures legitimately use loose perms and variable paths to build
+      # throwaway archives/dirs under t.TempDir(); gosec's file checks add no value there.
+      - path: _test\.go
+        linters:
+          - gosec
+
 formatters:
   enable:
     - gofmt

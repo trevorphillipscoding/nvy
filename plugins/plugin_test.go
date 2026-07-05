@@ -8,6 +8,7 @@ import (
 	_ "github.com/trevorphillipscoding/nvy/plugins/all" // register all built-in plugins
 	"github.com/trevorphillipscoding/nvy/plugins/golang"
 	"github.com/trevorphillipscoding/nvy/plugins/node"
+	"github.com/trevorphillipscoding/nvy/plugins/php"
 	"github.com/trevorphillipscoding/nvy/plugins/python"
 )
 
@@ -185,6 +186,34 @@ func TestPythonPlugin_ExplicitTagNoResolvedVersion(t *testing.T) {
 	}
 }
 
+func TestPHPPlugin_Resolve(t *testing.T) {
+	p := php.New()
+
+	if p.Name() != "php" {
+		t.Errorf("Name() = %q; want php", p.Name())
+	}
+
+	spec, err := p.Resolve("8.3.32", "darwin", "arm64")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !strings.HasPrefix(spec.URL, "https://") {
+		t.Errorf("URL must be HTTPS, got %q", spec.URL)
+	}
+	if !strings.Contains(spec.URL, "macos-aarch64") {
+		t.Errorf("URL should contain the darwin/arm64 token, got %q", spec.URL)
+	}
+	// static-php-cli publishes no checksum, so verification is skipped in favour
+	// of the fetch package's strict HTTPS/TLS enforcement.
+	if !spec.SkipChecksum {
+		t.Error("SkipChecksum must be set for PHP (no checksum published upstream)")
+	}
+	// The tarball is a bare `php` binary; it must be redirected under bin/.
+	if spec.ExtractSubdir != "bin" {
+		t.Errorf("ExtractSubdir = %q; want bin", spec.ExtractSubdir)
+	}
+}
+
 func TestRegistry_AliasResolution(t *testing.T) {
 	cases := []struct {
 		alias    string
@@ -231,7 +260,7 @@ func TestRegistry_All(t *testing.T) {
 	for _, p := range all {
 		names[p.Name()] = true
 	}
-	for _, want := range []string{"go", "node", "python"} {
+	for _, want := range []string{"go", "node", "php", "python"} {
 		if !names[want] {
 			t.Errorf("All() missing plugin %q", want)
 		}

@@ -149,13 +149,20 @@ If the version being removed is the active global, its shims are cleaned up auto
 
 ## Supported runtimes
 
-| Tool     | Aliases             | Platforms    | Source                           |
-| -------- | ------------------- | ------------ | -------------------------------- |
-| `go`     | `golang`            | macOS, Linux | dl.google.com                    |
-| `node`   | `nodejs`, `node.js` | macOS, Linux | nodejs.org                       |
-| `python` | `python3`, `py`     | macOS, Linux | python-build-standalone (GitHub) |
+| Tool     | Aliases             | Platforms    | Source                             |
+| -------- | ------------------- | ------------ | ---------------------------------- |
+| `go`     | `golang`            | macOS, Linux | dl.google.com                      |
+| `node`   | `nodejs`, `node.js` | macOS, Linux | nodejs.org                         |
+| `php`    | —                   | macOS, Linux | static-php-cli (dl.static-php.dev) |
+| `python` | `python3`, `py`     | macOS, Linux | python-build-standalone (GitHub)   |
 
 Supported architectures: `amd64` (x86-64), `arm64` (Apple Silicon / ARM).
+
+> **PHP note:** static-php-cli ships self-contained `php` binaries but publishes no
+> checksums, so — unlike every other runtime — PHP downloads are **not** SHA-256
+> verified; their integrity rests on nvy's strict HTTPS/TLS enforcement alone, and
+> install prints a notice to that effect. Versions are discovered live from the
+> mirror; run `nvy versions php` to see what's installable.
 
 Adding a new runtime is straightforward — see [Contributing](#contributing).
 
@@ -198,7 +205,7 @@ That's it. The core install/global/local/list/uninstall commands work automatica
 
 - **HTTPS only** — plain HTTP is rejected; redirects to HTTP are blocked
 - **TLS 1.2+** — enforced on all connections
-- **SHA-256 verification** — every archive is verified before extraction
+- **SHA-256 verification** — every archive is verified before extraction (except PHP, whose upstream publishes no checksum — see the PHP note under [Supported runtimes](#supported-runtimes))
 - **Zip Slip protection** — archive entries that escape the destination are rejected
 - **Decompression bomb protection** — 2 GB per-file limit during extraction
 - **Atomic installs** — temp directory + rename ensures no partial state

@@ -17,7 +17,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"time"
 )
+
+// staleTmpAge is how old a staging dir under ~/.nvy/tmp must be before SweepStale
+// removes it. The window is generous so a concurrent, still-running install is
+// never reaped out from under itself.
+const staleTmpAge = 24 * time.Hour
 
 // NvyDir returns the root nvy directory (~/.nvy).
 func NvyDir() string {
@@ -91,7 +98,7 @@ func MkTempDir() (string, error) {
 // This ensures dst is always either the old or the new version; never a partial state.
 // Both paths must be on the same filesystem (both live under ~/.nvy/).
 func AtomicInstall(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0750); err != nil {
 		return fmt.Errorf("creating parent dir: %w", err)
 	}
 
@@ -117,9 +124,13 @@ func AtomicInstall(src, dst string) error {
 		return fmt.Errorf("moving install into place: %w", err)
 	}
 
-	// Clean up the old backup asynchronously — not critical.
+	// Clean up the old backup. Done synchronously: nvy is a short-lived CLI, so a
+	// background goroutine would be killed when the process exits before it runs,
+	// leaking orphaned ".old.<random>" trees under ~/.nvy/runtimes/. A failure here
+	// is non-fatal — the install already succeeded — so the error is swept later by
+	// SweepStale rather than surfaced.
 	if oldBackup != "" {
-		go func() { _ = os.RemoveAll(oldBackup) }()
+		_ = os.RemoveAll(oldBackup)
 	}
 	return nil
 }
@@ -142,6 +153,62 @@ func InstalledVersions(tool string) ([]string, error) {
 		versions = append(versions, e.Name())
 	}
 	return versions, nil
+}
+
+// SweepStale removes leftover junk from interrupted or failed installs:
+//   - staging dirs under ~/.nvy/tmp older than staleTmpAge
+//   - orphaned "<version>.old.<random>" backup trees under ~/.nvy/runtimes/<tool>/
+//
+// It is best-effort: any individual removal error is ignored so a single
+// permission problem can't stop nvy from running. Safe to call on every startup.
+func SweepStale() {
+	sweepStaleTmp()
+	sweepOldBackups()
+}
+
+// sweepStaleTmp removes staging dirs older than staleTmpAge. A dir that is newer
+// than the threshold may belong to a concurrent install, so it is left alone.
+func sweepStaleTmp() {
+	tmpRoot := filepath.Join(NvyDir(), "tmp")
+	entries, err := os.ReadDir(tmpRoot)
+	if err != nil {
+		return // tmp dir doesn't exist yet, or isn't readable — nothing to sweep
+	}
+	cutoff := time.Now().Add(-staleTmpAge)
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.RemoveAll(filepath.Join(tmpRoot, e.Name()))
+		}
+	}
+}
+
+// sweepOldBackups removes leftover ".old.<random>" backup trees that a previous
+// AtomicInstall failed to clean up. These are always safe to remove: their
+// presence means the swap already completed and only cleanup was interrupted.
+func sweepOldBackups() {
+	toolDirs, err := os.ReadDir(RuntimesDir())
+	if err != nil {
+		return
+	}
+	for _, td := range toolDirs {
+		if !td.IsDir() {
+			continue
+		}
+		toolPath := filepath.Join(RuntimesDir(), td.Name())
+		versions, err := os.ReadDir(toolPath)
+		if err != nil {
+			continue
+		}
+		for _, v := range versions {
+			if strings.Contains(v.Name(), ".old.") {
+				_ = os.RemoveAll(filepath.Join(toolPath, v.Name()))
+			}
+		}
+	}
 }
 
 func randomHex(n int) (string, error) {

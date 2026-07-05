@@ -56,7 +56,9 @@ func runLocal(_ *cobra.Command, args []string) error {
 	}
 
 	filename := "." + tool + "-version"
-	if err := os.WriteFile(filename, []byte(ver+"\n"), 0644); err != nil {
+	// 0644 is intentional: version-pin files (.go-version, .node-version, …) are
+	// project config, usually committed and read by teammates and other tooling.
+	if err := os.WriteFile(filename, []byte(ver+"\n"), 0644); err != nil { //nolint:gosec // world-readable by design
 		return fmt.Errorf("writing %s: %w", filename, err)
 	}
 

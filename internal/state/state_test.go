@@ -1,12 +1,43 @@
 package state
 
 import (
+	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/trevorphillipscoding/nvy/internal/env"
 )
+
+// TestSetGlobal_ConcurrentNoLostUpdates spawns many goroutines that each write a
+// distinct tool. Without the state lock the load→mutate→save cycles interleave and
+// writes are lost; with it, every entry must survive.
+func TestSetGlobal_ConcurrentNoLostUpdates(t *testing.T) {
+	t.Setenv("NVY_DIR", t.TempDir())
+
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			tool := fmt.Sprintf("tool%02d", i)
+			if err := SetGlobal(tool, "1.0.0"); err != nil {
+				t.Errorf("SetGlobal(%s): %v", tool, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	all, err := AllGlobals()
+	if err != nil {
+		t.Fatalf("AllGlobals: %v", err)
+	}
+	if len(all) != n {
+		t.Fatalf("expected %d tools after concurrent writes, got %d: %v", n, len(all), all)
+	}
+}
 
 func TestSetAndGetGlobal(t *testing.T) {
 	// Redirect ~/.nvy to a temp dir so tests don't touch real state.
@@ -131,7 +162,7 @@ func TestDeleteGlobal_Noop(t *testing.T) {
 func TestRegisterAndLookupShims(t *testing.T) {
 	t.Setenv("NVY_DIR", t.TempDir())
 
-	if err := RegisterShims("go", []string{"go", "gofmt"}); err != nil {
+	if _, err := RegisterShims("go", []string{"go", "gofmt"}); err != nil {
 		t.Fatalf("RegisterShims: %v", err)
 	}
 
@@ -154,10 +185,10 @@ func TestRegisterAndLookupShims(t *testing.T) {
 func TestUnregisterShims(t *testing.T) {
 	t.Setenv("NVY_DIR", t.TempDir())
 
-	if err := RegisterShims("go", []string{"go", "gofmt"}); err != nil {
+	if _, err := RegisterShims("go", []string{"go", "gofmt"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterShims("node", []string{"node", "npm"}); err != nil {
+	if _, err := RegisterShims("node", []string{"node", "npm"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -183,6 +214,41 @@ func TestUnregisterShims(t *testing.T) {
 	// node shims should still be present.
 	if tool, ok := LookupShim("node"); !ok || tool != "node" {
 		t.Errorf("node shim should still be present, got %q %v", tool, ok)
+	}
+}
+
+func TestRegisterShims_ReportsCollisions(t *testing.T) {
+	t.Setenv("NVY_DIR", t.TempDir())
+
+	// First tool claims "shared" and "onlyA".
+	if _, err := RegisterShims("toolA", []string{"shared", "onlyA"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second tool also ships "shared" — that's a takeover — plus its own "onlyB".
+	conflicts, err := RegisterShims("toolB", []string{"shared", "onlyB"})
+	if err != nil {
+		t.Fatalf("RegisterShims: %v", err)
+	}
+	if len(conflicts) != 1 {
+		t.Fatalf("expected exactly 1 conflict, got %d: %v", len(conflicts), conflicts)
+	}
+	if conflicts[0].Binary != "shared" || conflicts[0].PreviousOwner != "toolA" {
+		t.Errorf("conflict = %+v; want {Binary:shared PreviousOwner:toolA}", conflicts[0])
+	}
+
+	// After the takeover, "shared" resolves to toolB.
+	if owner, _ := LookupShim("shared"); owner != "toolB" {
+		t.Errorf("LookupShim(shared) = %q; want toolB", owner)
+	}
+
+	// Re-registering the same binaries for the same tool is not a collision.
+	conflicts, err = RegisterShims("toolB", []string{"shared", "onlyB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(conflicts) != 0 {
+		t.Errorf("re-registering same tool should report no conflicts, got %v", conflicts)
 	}
 }
 

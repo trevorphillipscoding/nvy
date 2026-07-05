@@ -91,6 +91,33 @@ func TestExtractTarGz_ZipSlipRejected(t *testing.T) {
 	}
 }
 
+func TestExtractTarGz_HardLinkEscapeRejected(t *testing.T) {
+	// A hard link whose target, after strip, points outside the destination must
+	// be rejected — mirroring the symlink guard.
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{
+		Name:     "prefix/evil-link",
+		Linkname: "prefix/../../../../etc/passwd",
+		Typeflag: tar.TypeLink,
+		Mode:     0644,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+
+	src := filepath.Join(t.TempDir(), "hardlink.tar.gz")
+	if err := os.WriteFile(src, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ExtractTarGz(src, t.TempDir(), 1); err == nil {
+		t.Fatal("expected escaping hard link to be rejected, got nil error")
+	}
+}
+
 func TestStripLeadingComponents(t *testing.T) {
 	cases := []struct {
 		name   string

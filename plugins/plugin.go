@@ -24,6 +24,15 @@ type DownloadSpec struct {
 	// Leave empty when ChecksumURL points directly to a single hex hash.
 	ChecksumFilename string
 
+	// SkipChecksum disables SHA-256 verification for this download.
+	//
+	// Set it ONLY when the upstream distributor publishes no checksum of any kind
+	// (e.g. static-php-cli). Integrity then rests entirely on the fetch package's
+	// strict HTTPS/TLS enforcement — there is no content pinning — so install
+	// prints a clear notice. Never set this alongside SHA256/ChecksumURL; if a
+	// checksum is available, use it instead.
+	SkipChecksum bool
+
 	// StripComponents strips this many leading path components during extraction,
 	// equivalent to tar(1)'s --strip-components flag.
 	//
@@ -31,6 +40,16 @@ type DownloadSpec struct {
 	//   go1.22.1.linux-amd64.tar.gz      → go/bin/go         (strip 1)
 	//   node-v20.11.1-linux-x64.tar.gz   → node-v.../bin/node (strip 1)
 	StripComponents int
+
+	// ExtractSubdir places the archive contents under this subdirectory of the
+	// install root instead of at its top level. Leave empty for archives that
+	// already ship a bin/ layout (Go, Node, Python).
+	//
+	// It exists for runtimes distributed as a bare executable with no directory
+	// structure: the shim mechanism only discovers binaries under <install>/bin,
+	// so such a payload must be redirected there.
+	//   php-8.3.32-cli-linux-x86_64.tar.gz → php (bare binary) → bin/php (subdir "bin")
+	ExtractSubdir string
 }
 
 // Plugin is the interface every language runtime installer must satisfy.

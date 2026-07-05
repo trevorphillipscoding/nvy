@@ -6,7 +6,6 @@ package node
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -80,7 +79,7 @@ func fetchNodeVersions() ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("node plugin: fetching releases: %w", err)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := plugins.ReadAPIBody(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
 		return nil, fmt.Errorf("node plugin: reading releases response: %w", err)
